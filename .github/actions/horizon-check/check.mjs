@@ -27,6 +27,9 @@ if (!manifest.title) error('horizon.yaml: title is required');
 if (!manifest.summary) error('horizon.yaml: summary is required');
 if (!groups.includes(manifest.group)) error(`horizon.yaml: group must be one of ${groups.join(', ')}`);
 if (manifest.order !== undefined && typeof manifest.order !== 'number') error('horizon.yaml: order must be a number');
+if (manifest.standalone !== undefined && typeof manifest.standalone !== 'boolean') error('horizon.yaml: standalone must be true or false');
+if (manifest.install !== undefined && typeof manifest.install !== 'string') error('horizon.yaml: install must be a string');
+if (manifest.install !== undefined && manifest.standalone !== true) error('horizon.yaml: install is only shown for a standalone component');
 
 const pages = readdirSync(join(root, 'horizon')).filter((f) => /\.mdx?$/.test(f)).map((f) => `horizon/${f}`);
 if (!pages.some((page) => /^horizon\/index\.mdx?$/.test(page))) error('horizon/index.md is missing');

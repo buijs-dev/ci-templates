@@ -25,7 +25,7 @@ jobs:
         working-directory: ${{ inputs.root-dir }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v6
+        uses: actions/checkout@v7
 
       - name: Set up Java & Gradle
         uses: buijs-dev/ci-templates/.github/actions/setup-java@main
@@ -36,7 +36,7 @@ jobs:
         run: ./gradlew check koverXmlReport --stacktrace
 
       - name: Upload coverage to Codecov
-        uses: codecov/codecov-action@v5
+        uses: codecov/codecov-action@v7
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: ${{ inputs.root-dir }}/build/reports/kover/report.xml
