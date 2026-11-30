@@ -94,8 +94,13 @@ jobs:
           node-version-file: ${{ inputs.root-dir }}/${{ inputs.node-version-file }}
           cache: npm
           cache-dependency-path: ${{ inputs.root-dir }}/package-lock.json
+          # Packages in the @buijs-dev scope (such as @buijs-dev/fondamenta) come from GitHub Packages.
+          registry-url: https://npm.pkg.github.com
+          scope: '@buijs-dev'
 
       - name: Install dependencies
+        env:
+          NODE_AUTH_TOKEN: ${{ github.token }}
         run: npm ci
 
       - name: Prebuild
