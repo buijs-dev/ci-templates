@@ -14,7 +14,7 @@ Shared GitHub Actions.
 | `.github/actions/horizon-check`          | composite action  | Checks a `horizon/` directory: the manifest, the frontmatter and that every relative link resolves          |
 | `.github/workflows/astro-pages.yml`      | reusable workflow | Build an Astro (Starlight) site, optionally from other public repositories, and deploy to GitHub Pages      |
 | `.github/workflows/coverage.yml`         | reusable workflow | `./gradlew check koverXmlReport` and upload to Codecov                                                      |
-| `.github/workflows/horizon-docs.yml`     | reusable workflow | Check `horizon/` (a repository's pages on docs.stratastax.dev) and ask the site to rebuild after a push     |
+| `.github/workflows/horizon-docs.yml`     | reusable workflow | Check a `horizon/` directory (it no longer asks a documentation site to rebuild)                           |
 | `.github/workflows/publish-snapshot.yml` | reusable workflow | Publish the `-SNAPSHOT` version to Repsy                                                                    |
 | `.github/workflows/prepare-release.yml`  | reusable workflow | From a `v*` tag on `develop`: open a pull request with the changelog to `develop`; once merged, open the release pull request to `main` |
 | `.github/workflows/publish-release.yml`  | reusable workflow | When the release pull request is merged: publish to Maven Central or Repsy (`target`) and create the GitHub Release |
@@ -38,7 +38,7 @@ with:
 | `CODECOV_TOKEN`  | secret              | `coverage.yml`                 |
 | `REPSY_USERNAME` | secret              | `publish-snapshot.yml`, `publish-release.yml` with `target: repsy` |
 | `REPSY_PASSWORD` | secret              | `publish-snapshot.yml`, `publish-release.yml` with `target: repsy` |
-| a dispatch token | secret              | `notify-repository`, `horizon-docs.yml` (`DOCS_DISPATCH_TOKEN`) |
+| a dispatch token | secret              | `notify-repository` (`DOCS_DISPATCH_TOKEN`)                     |
 | `DOCS_SOURCES_TOKEN` | secret (optional) | `astro-pages.yml` as `sources-token`: read access to private repositories |
 | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: a Central Portal user token |
 | `SIGNING_KEY`, `SIGNING_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: the ASCII-armored GPG key and its passphrase |
@@ -167,11 +167,11 @@ GitHub Actions no `CNAME` file is needed in the site.
 
 ### Horizon docs
 
-A repository documents itself on docs.stratastax.dev with a `horizon/` directory (a `horizon.yaml` manifest, an
-`index.md` and further pages; see
-[Contributing documentation](https://docs.stratastax.dev/technical/contributing-docs/)). This workflow checks it
-on every pull request that touches it, and after a push to the default branch sends `docs-updated` to
-stratastax-docs so the site rebuilds. Register the repository once in `sources.yaml` of stratastax-docs.
+A `horizon/` directory (a `horizon.yaml` manifest, an `index.md` and further pages) used to be a repository's
+documentation on docs.stratastax.dev. That site is no longer built from these directories, so this workflow only
+checks the directory on every pull request that touches it; it no longer asks a site to rebuild. The input
+`docs-repository` and the secret `docs-dispatch-token` are still accepted, so that existing callers keep working, but
+they are ignored. New repositories do not need this workflow.
 
 ```yaml
 name: Horizon docs
@@ -189,8 +189,6 @@ permissions:
 jobs:
   horizon:
     uses: buijs-dev/ci-templates/.github/workflows/horizon-docs.yml@main
-    secrets:
-      docs-dispatch-token: ${{ secrets.DOCS_DISPATCH_TOKEN }}
 ```
 
 ### Notify repository
