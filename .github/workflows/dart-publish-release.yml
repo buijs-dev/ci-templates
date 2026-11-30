@@ -1,0 +1,193 @@
+name: Publish Dart Release
+
+# Publishes the Dart packages prepared by dart-prepare-release.yml to pub.dev, in two steps. pub.dev only
+# accepts a publish from a workflow started by the push of a tag that matches the package's tag pattern
+# (<package>-v{{version}}), and a tag pushed with GITHUB_TOKEN starts no workflow; so the tag is pushed
+# with a GitHub App token.
+#
+# 1. promote, when a pull request from develop is merged into main: every <package>-v<version> tag on the
+#    merged develop commits that is not on main yet and has no GitHub Release is moved to the merge commit
+#    and pushed with the token of the GitHub App (secrets RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY,
+#    secrets: inherit). A merge without such a tag publishes nothing.
+# 2. publish, on the push of such a tag on main: the package in <packages-dir>/<package> is published to
+#    pub.dev, unless that version is already there, and the GitHub Release is created with the section of
+#    the package changelog as release notes. The job runs in the environment pub.dev, which the package's
+#    automated publishing settings on pub.dev require.
+#
+# A tag that is not on main is the one dart-prepare-release.yml starts a release from; this workflow
+# skips it. Callers trigger on both events; each job runs only for its own event.
+on:
+  workflow_call:
+    inputs:
+      packages-dir:
+        description: Directory containing the packages, relative to the repository root.
+        type: string
+        required: false
+        default: packages
+      develop-branch:
+        description: Head branch of the release pull request.
+        type: string
+        required: false
+        default: develop
+      main-branch:
+        description: Branch the release is published from.
+        type: string
+        required: false
+        default: main
+      sdk:
+        description: Dart SDK version that publishes the package.
+        type: string
+        required: false
+        default: stable
+
+jobs:
+  promote:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.ref == inputs.develop-branch
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Create GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+      # git push uses the App token from here on, so the pushed tags start the publish job.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Move release tags to the merge commit
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          moved=0
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            if [[ ! "$tag" =~ ^[a-z0-9_]+-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+              continue
+            fi
+            if gh release view "$tag" > /dev/null 2>&1; then
+              echo "::notice::$tag is already released"
+              continue
+            fi
+            echo "Releasing $tag"
+            git tag -f "$tag" "$MERGE_SHA"
+            git push -f origin "refs/tags/$tag"
+            moved=$((moved + 1))
+          done < <(git tag --list '*-v*' --merged "$HEAD_SHA" --no-merged "$MERGE_SHA^1")
+          if [ "$moved" -eq 0 ]; then
+            echo "::notice::No unreleased <package>-vX.Y.Z tag on the merged commits; nothing to release"
+          fi
+
+  # Decides without the environment pub.dev, so a tag on develop does not wait for its protection rules.
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGES_DIR: ${{ inputs.packages-dir }}
+      MAIN_BRANCH: ${{ inputs.main-branch }}
+    outputs:
+      publish: ${{ steps.release.outputs.publish }}
+      upload: ${{ steps.release.outputs.upload }}
+      version: ${{ steps.release.outputs.version }}
+      directory: ${{ steps.release.outputs.directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Determine release
+        id: release
+        run: |
+          commit=$(git rev-parse "$GITHUB_REF^{commit}")
+          if ! git merge-base --is-ancestor "$commit" "origin/$MAIN_BRANCH"; then
+            echo "::notice::$GITHUB_REF_NAME is not on $MAIN_BRANCH: it starts a release in dart-prepare-release.yml"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ ! "$GITHUB_REF_NAME" =~ ^([a-z0-9_]+)-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::A release is published from a <package>-vX.Y.Z tag (got '$GITHUB_REF_NAME')"
+            exit 1
+          fi
+          package=${BASH_REMATCH[1]}
+          version=${BASH_REMATCH[2]}
+          directory="$PACKAGES_DIR/$package"
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::notice::$GITHUB_REF_NAME is already released"
+            echo "publish=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pubspec_version=$(sed -n -E 's/^version:[[:space:]]*([^[:space:]#]+).*/\1/p' "$directory/pubspec.yaml" 2>/dev/null)
+          if [ "$pubspec_version" != "$version" ]; then
+            echo "::error::version in $directory/pubspec.yaml is '$pubspec_version', the tag $GITHUB_REF_NAME releases $version"
+            exit 1
+          fi
+          if curl -sf -o /dev/null "https://pub.dev/api/packages/$package/versions/$version"; then
+            echo "::notice::$package $version is already on pub.dev; only the GitHub Release is created"
+            upload=false
+          else
+            upload=true
+          fi
+          {
+            echo "publish=true"
+            echo "upload=$upload"
+            echo "version=$version"
+            echo "directory=$directory"
+          } >> "$GITHUB_OUTPUT"
+
+  publish:
+    needs: release
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    environment: pub.dev
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read release notes
+        id: changelog
+        uses: buijs-dev/ci-templates/.github/actions/release-changelog@main
+        with:
+          mode: notes
+          version: ${{ needs.release.outputs.version }}
+          changelog: ${{ needs.release.outputs.directory }}/CHANGELOG.md
+
+      # Also configures the OIDC token that pub.dev accepts.
+      - name: Set up Dart
+        if: needs.release.outputs.upload == 'true'
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ inputs.sdk }}
+
+      - name: Publish to pub.dev
+        if: needs.release.outputs.upload == 'true'
+        working-directory: ${{ needs.release.outputs.directory }}
+        run: |
+          dart pub get
+          dart pub publish --force
+
+      - name: Create GitHub Release
+        env:
+          NOTES_FILE: ${{ steps.changelog.outputs.notes-file }}
+        run: gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file "$NOTES_FILE" --verify-tag

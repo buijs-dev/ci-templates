@@ -1,0 +1,247 @@
+name: Prepare Dart Release
+
+# Prepares a release of one Dart package of a repository, in two steps, both through pull requests; no
+# branch is pushed to directly. A release tag is <package>-v<version>, e.g. rialto_generator-v1.2.3, and
+# the package lives in <packages-dir>/<package>.
+#
+# 1. On a release tag on develop (push of a tag that is not on main): the branch release/<tag> is created
+#    from the tag. On it, the [Unreleased] section of the package changelog moves to [1.2.3] - <date>, and
+#    version in the package pubspec.yaml is set to 1.2.3. The tag is moved to that commit, and a pull
+#    request from release/<tag> to develop is opened (or updated).
+# 2. When that pull request is merged (pull_request closed on develop, head release/*): a pull request
+#    from develop to main is opened (or updated), and release/<tag> is deleted. Merging that pull request
+#    publishes the release (dart-publish-release.yml).
+#
+# A tag on main is the one dart-publish-release.yml moved there to publish; this workflow skips it.
+# Callers trigger on both events; each job runs only for its own event.
+on:
+  workflow_call:
+    inputs:
+      packages-dir:
+        description: Directory containing the packages, relative to the repository root.
+        type: string
+        required: false
+        default: packages
+      develop-branch:
+        description: Branch the tag must be on; the release branch is merged into it.
+        type: string
+        required: false
+        default: develop
+      main-branch:
+        description: Branch the release pull request targets; merging into it publishes the release.
+        type: string
+        required: false
+        default: main
+
+jobs:
+  release-branch:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGES_DIR: ${{ inputs.packages-dir }}
+      DEVELOP_BRANCH: ${{ inputs.develop-branch }}
+      MAIN_BRANCH: ${{ inputs.main-branch }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # Nothing is pushed before these checks pass.
+      - name: Verify release tag
+        id: tag
+        run: |
+          commit=$(git rev-parse "$GITHUB_REF^{commit}")
+          if git merge-base --is-ancestor "$commit" "origin/$MAIN_BRANCH"; then
+            echo "::notice::$GITHUB_REF_NAME is on $MAIN_BRANCH: it is published by dart-publish-release.yml"
+            echo "prepare=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "$GITHUB_REF_TYPE" != "tag" || ! "$GITHUB_REF_NAME" =~ ^([a-z0-9_]+)-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::A release is prepared from a <package>-vX.Y.Z tag (got $GITHUB_REF_TYPE '$GITHUB_REF_NAME')"
+            exit 1
+          fi
+          package=${BASH_REMATCH[1]}
+          version=${BASH_REMATCH[2]}
+          directory="$PACKAGES_DIR/$package"
+          if [ ! -f "$directory/pubspec.yaml" ]; then
+            echo "::error::No package $package: $directory/pubspec.yaml does not exist"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$commit" "origin/$DEVELOP_BRANCH"; then
+            echo "::error::Tag $GITHUB_REF_NAME is not on $DEVELOP_BRANCH"
+            exit 1
+          fi
+          if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
+            echo "::error::$GITHUB_REF_NAME is already released"
+            exit 1
+          fi
+          {
+            echo "prepare=true"
+            echo "commit=$commit"
+            echo "version=$version"
+            echo "directory=$directory"
+            echo "branch=release/$GITHUB_REF_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Create release branch
+        if: steps.tag.outputs.prepare == 'true'
+        env:
+          BRANCH: ${{ steps.tag.outputs.branch }}
+          COMMIT: ${{ steps.tag.outputs.commit }}
+        run: git switch -C "$BRANCH" "$COMMIT"
+
+      - name: Prepare changelog
+        id: changelog
+        if: steps.tag.outputs.prepare == 'true'
+        uses: buijs-dev/ci-templates/.github/actions/release-changelog@main
+        with:
+          mode: release
+          version: ${{ steps.tag.outputs.version }}
+          tag: ${{ github.ref_name }}
+          changelog: ${{ steps.tag.outputs.directory }}/CHANGELOG.md
+
+      - name: Set version
+        if: steps.tag.outputs.prepare == 'true'
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+          PUBSPEC: ${{ steps.tag.outputs.directory }}/pubspec.yaml
+        run: |
+          if ! grep -q '^version:' "$PUBSPEC"; then
+            echo "::error::No version: line in $PUBSPEC"
+            exit 1
+          fi
+          sed -i -E "s/^version:.*/version: $VERSION/" "$PUBSPEC"
+
+      # Pushes with GITHUB_TOKEN start no other workflows: the moved tag does not start this workflow
+      # again, and the release branch starts no checks.
+      - name: Commit, move tag and push release branch
+        if: steps.tag.outputs.prepare == 'true'
+        env:
+          BRANCH: ${{ steps.tag.outputs.branch }}
+          DIRECTORY: ${{ steps.tag.outputs.directory }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898898+github-actions[bot]@users.noreply.github.com"
+          git add "$DIRECTORY/CHANGELOG.md" "$DIRECTORY/pubspec.yaml"
+          git commit -m "chore: release $GITHUB_REF_NAME"
+          git push -f origin "$BRANCH"
+          git tag -f "$GITHUB_REF_NAME"
+          git push -f origin "refs/tags/$GITHUB_REF_NAME"
+
+      - name: Open pull request to ${{ inputs.develop-branch }}
+        if: steps.tag.outputs.prepare == 'true'
+        env:
+          BRANCH: ${{ steps.tag.outputs.branch }}
+          VERSION: ${{ steps.tag.outputs.version }}
+          DIRECTORY: ${{ steps.tag.outputs.directory }}
+          NOTES_FILE: ${{ steps.changelog.outputs.notes-file }}
+        run: |
+          title="chore: release $GITHUB_REF_NAME"
+          body="$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Prepares **$GITHUB_REF_NAME**: the changelog section of the release and version $VERSION in $DIRECTORY/pubspec.yaml."
+            echo "Merge it **with a merge commit** (no squash or rebase): the tag $GITHUB_REF_NAME is on its commit."
+            echo "Merging it opens the release pull request from $DEVELOP_BRANCH to $MAIN_BRANCH."
+            echo
+            echo "## Release notes"
+            echo
+            cat "$NOTES_FILE"
+          } > "$body"
+          number=$(gh pr list --base "$DEVELOP_BRANCH" --head "$BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$body"
+            echo "Updated pull request #$number"
+          else
+            gh pr create --base "$DEVELOP_BRANCH" --head "$BRANCH" --title "$title" --body-file "$body"
+          fi
+
+  release-pull-request:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.merged &&
+      github.event.pull_request.base.ref == inputs.develop-branch &&
+      startsWith(github.event.pull_request.head.ref, 'release/')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PACKAGES_DIR: ${{ inputs.packages-dir }}
+      DEVELOP_BRANCH: ${{ inputs.develop-branch }}
+      MAIN_BRANCH: ${{ inputs.main-branch }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+
+      - name: Verify release
+        id: release
+        env:
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          tag=${HEAD_REF#release/}
+          if [[ ! "$tag" =~ ^([a-z0-9_]+)-v([0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?)$ ]]; then
+            echo "::error::$HEAD_REF is not a release branch of a <package>-vX.Y.Z tag"
+            exit 1
+          fi
+          package=${BASH_REMATCH[1]}
+          version=${BASH_REMATCH[2]}
+          if ! git rev-parse -q --verify "refs/tags/$tag" > /dev/null; then
+            echo "::error::Tag $tag of $HEAD_REF does not exist"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor "$tag" "$MERGE_SHA"; then
+            echo "::error::Tag $tag is not on $DEVELOP_BRANCH: $HEAD_REF was not merged with a merge commit. Delete the tag and tag $DEVELOP_BRANCH again."
+            exit 1
+          fi
+          if gh release view "$tag" > /dev/null 2>&1; then
+            echo "::error::$tag is already released"
+            exit 1
+          fi
+          {
+            echo "tag=$tag"
+            echo "version=$version"
+            echo "directory=$PACKAGES_DIR/$package"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read release notes
+        id: changelog
+        uses: buijs-dev/ci-templates/.github/actions/release-changelog@main
+        with:
+          mode: notes
+          version: ${{ steps.release.outputs.version }}
+          changelog: ${{ steps.release.outputs.directory }}/CHANGELOG.md
+
+      - name: Open release pull request
+        env:
+          TAG: ${{ steps.release.outputs.tag }}
+          NOTES_FILE: ${{ steps.changelog.outputs.notes-file }}
+        run: |
+          title="release: $TAG"
+          body="$RUNNER_TEMP/pr-body.md"
+          {
+            echo "Releases **$TAG**. Merging this pull request publishes it to pub.dev; merge with a merge commit (no squash or rebase)."
+            echo
+            echo "## Release notes"
+            echo
+            cat "$NOTES_FILE"
+          } > "$body"
+          number=$(gh pr list --base "$MAIN_BRANCH" --head "$DEVELOP_BRANCH" --state open --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh pr edit "$number" --title "$title" --body-file "$body"
+            echo "Updated pull request #$number"
+          else
+            gh pr create --base "$MAIN_BRANCH" --head "$DEVELOP_BRANCH" --title "$title" --body-file "$body"
+          fi
+
+      - name: Delete release branch
+        run: git push origin --delete "$HEAD_REF" || echo "::notice::$HEAD_REF is already deleted"

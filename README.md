@@ -18,6 +18,8 @@ Shared GitHub Actions.
 | `.github/workflows/publish-snapshot.yml` | reusable workflow | Publish the `-SNAPSHOT` version to Repsy                                                                    |
 | `.github/workflows/prepare-release.yml`  | reusable workflow | From a `v*` tag on `develop`: open a pull request with the changelog to `develop`; once merged, open the release pull request to `main` |
 | `.github/workflows/publish-release.yml`  | reusable workflow | When the release pull request is merged: publish to Maven Central or Repsy (`target`) and create the GitHub Release |
+| `.github/workflows/dart-prepare-release.yml` | reusable workflow | The same as `prepare-release.yml` for one Dart package, from a `<package>-v*` tag on `develop` |
+| `.github/workflows/dart-publish-release.yml` | reusable workflow | When the release pull request is merged: publish the Dart package to pub.dev and create the GitHub Release |
 
 Every workflow accepts a `root-dir` input (default `.`). This is the directory that contains
 `.sdkmanrc`, `gradle.properties` and the Gradle wrapper; all Gradle commands run as `./gradlew` from there.
@@ -40,6 +42,8 @@ with:
 | `DOCS_SOURCES_TOKEN` | secret (optional) | `astro-pages.yml` as `sources-token`: read access to private repositories |
 | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: a Central Portal user token |
 | `SIGNING_KEY`, `SIGNING_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: the ASCII-armored GPG key and its passphrase |
+| `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` | secret | `dart-publish-release.yml`: a GitHub App with **Contents: Read and write**, installed on the repository |
+| `pub.dev` | environment | `dart-publish-release.yml`: the environment that automated publishing on pub.dev requires |
 
 For `astro-pages.yml`, enable GitHub Pages with source **GitHub Actions** (Settings → Pages).
 `prepare-release.yml` and `publish-release.yml` use the built-in `GITHUB_TOKEN`, and `publish-release.yml` also the
@@ -285,6 +289,53 @@ This publishes to Maven Central. Build tooling publishes to Repsy instead:
 
 A `target` other than `maven-central` or `repsy` fails the workflow.
 
+### Prepare and publish a Dart release
+
+The same two callers for a repository of Dart packages in `packages/<package>` (`packages-dir`), each with its own
+`CHANGELOG.md`. Both also listen to the push of a release tag: the prepare workflow handles a tag on `develop`, the
+publish workflow a tag on `main`.
+
+```yaml
+name: Prepare Release
+
+on:
+  push:
+    tags: [ '*-v*' ]
+  pull_request:
+    types: [ closed ]
+    branches: [ develop ]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  prepare:
+    uses: buijs-dev/ci-templates/.github/workflows/dart-prepare-release.yml@main
+```
+
+```yaml
+name: Publish Release
+
+on:
+  push:
+    tags: [ '*-v*' ]
+  pull_request:
+    types: [ closed ]
+    branches: [ main ]
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  publish:
+    uses: buijs-dev/ci-templates/.github/workflows/dart-publish-release.yml@main
+    with:
+      sdk: 3.14.1
+    secrets: inherit
+```
+
 ### Upgrading
 
 - `publish-release.yml`: pass `secrets: inherit` and drop `packages: write` from `permissions`. A public library
@@ -354,6 +405,53 @@ exists. Run `git fetch --tags --force` to get its final place.
 
 A release on Maven Central can never be removed or replaced: a failed release is always a new version.
 
+### Dart packages
+
+Dart packages follow the same branch strategy, with two differences:
+
+- **No snapshots.** Neither Repsy nor GitHub Packages hosts pub packages, so nothing is published from `develop`.
+  A consumer keeps the released constraint in `pubspec.yaml`, and takes `develop` with a `pubspec_overrides.yaml`
+  next to it (gitignored, so it never reaches a release):
+  ```yaml
+  dependency_overrides:
+    rialto_generator:
+      git:
+        url: https://github.com/buijs-dev/rialto-dart
+        ref: develop
+        path: packages/rialto_generator
+  ```
+- **A tag per package**: `<package>-vX.Y.Z`, e.g. `rialto_generator-v1.2.0`. pub.dev only publishes from a workflow
+  started by the push of a tag that matches the package's tag pattern, and only when `version` in `pubspec.yaml`
+  equals the version of the tag.
+
+A release:
+
+1. Tag `develop` and push the tag: `git tag rialto_generator-v1.2.0 && git push origin rialto_generator-v1.2.0`.
+2. `dart-prepare-release.yml` checks the tag (`<package>-vX.Y.Z` or `<package>-vX.Y.Z-<pre-release>`, the package
+   exists in `packages-dir`, on `develop`, not released yet), creates `release/rialto_generator-v1.2.0`, releases the
+   `## [Unreleased]` section of the package changelog, sets `version: 1.2.0` in the package `pubspec.yaml`, moves the
+   tag to that commit and opens the pull request to `develop`. There is no next snapshot version: `develop` keeps the
+   released version until the next release.
+3. Merge it with a merge commit; the release pull request from `develop` to `main` opens. Merge that with a merge
+   commit too.
+4. `dart-publish-release.yml` moves every unreleased package tag of the merged commits to the merge commit on `main`
+   and pushes it with the token of the GitHub App: a tag pushed with `GITHUB_TOKEN` would start no workflow.
+5. That push starts the publish job in the environment `pub.dev`: it checks the version in `pubspec.yaml`, runs
+   `dart pub publish` (skipped when pub.dev already has the version, so a re-run is safe) and creates the GitHub
+   Release with the changelog section as notes.
+
+Setting up a package:
+
+- Remove `publish_to: none` from its `pubspec.yaml`, and run `dart pub publish --dry-run --ignore-warnings` in CI
+  (the changelog on `develop` has no section for the version in `pubspec.yaml` until the release, which pub warns about).
+- pub.dev only automates publishing of a package that exists, so publish the first version by hand: go through the
+  release up to the merge into `main`, run `dart pub publish` on the tag, and then enable it on pub.dev (the package's
+  **Admin** tab → **Automated publishing**: the repository, the tag pattern `<package>-v{{version}}` and the required
+  environment `pub.dev`). Re-run the publish job: it skips the upload and creates the GitHub Release.
+- Create the GitHub App once (no webhook, **Contents: Read and write**), install it on the repository and add its
+  ID and private key as `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. When a ruleset protects tags, add the App
+  as a bypass.
+
 ### Consuming releases
 
 No authentication is needed. Libraries are on Maven Central: `mavenCentral()` in build.gradle(.kts)
@@ -364,8 +462,14 @@ No authentication is needed. Libraries are on Maven Central: `mavenCentral()` in
 maven("https://repo.repsy.io/mvn/buijs-dev/maven")
 ```
 
-`coverage.yml`, `publish-snapshot.yml` and `astro-pages.yml` still request `packages: read` and pass `GITHUB_TOKEN`
-to the build, for builds that still resolve older releases from GitHub Packages. They go once no caller needs them.
+`coverage.yml` and `publish-snapshot.yml` still request `packages: read` and pass `GITHUB_TOKEN` to the build, for
+builds that still resolve older releases from GitHub Packages. They go once no caller needs them.
+
+`astro-pages.yml` keeps `packages: read` for good: npm packages in the `@buijs-dev` scope, such as the site style
+`@buijs-dev/fondamenta`, are installed from GitHub Packages with the workflow's own `GITHUB_TOKEN`. A site that uses
+such a package needs read access to it (on the package page, under Package settings → Manage Actions access), and
+its `.npmrc` points the scope at the registry with `@buijs-dev:registry=https://npm.pkg.github.com`. Sites without
+such a package are not affected.
 
 ## Documentation
 
