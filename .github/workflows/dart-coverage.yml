@@ -1,0 +1,59 @@
+name: Dart Coverage
+
+# Runs the tests of every package in <packages-dir> that has a test directory with line and branch coverage, and
+# uploads their lcov.info reports to Codecov. Each such package needs the dev dependency coverage.
+on:
+  workflow_call:
+    inputs:
+      packages-dir:
+        description: Directory containing the packages, relative to the repository root.
+        type: string
+        required: false
+        default: packages
+      sdk:
+        description: Dart SDK version that runs the tests.
+        type: string
+        required: false
+        default: stable
+    secrets:
+      CODECOV_TOKEN:
+        required: true
+
+jobs:
+  coverage:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Dart
+        uses: dart-lang/setup-dart@v1
+        with:
+          sdk: ${{ inputs.sdk }}
+
+      - name: Test & generate coverage report
+        id: coverage
+        env:
+          PACKAGES_DIR: ${{ inputs.packages-dir }}
+        run: |
+          files=()
+          for directory in "$PACKAGES_DIR"/*/; do
+            [ -d "$directory/test" ] || continue
+            (cd "$directory" && dart pub get && dart run coverage:test_with_coverage --branch-coverage --out coverage)
+            files+=("${directory}coverage/lcov.info")
+          done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "::error::No package with a test directory in $PACKAGES_DIR"
+            exit 1
+          fi
+          (IFS=,; echo "files=${files[*]}") >> "$GITHUB_OUTPUT"
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: ${{ steps.coverage.outputs.files }}
+          disable_search: true
+          fail_ci_if_error: true
