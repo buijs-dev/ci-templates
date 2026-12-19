@@ -1,0 +1,42 @@
+name: Setup Dart
+description: Installs the Dart SDK that mise.toml in the root dir pins (dart in [tools]), or the version given as sdk.
+
+inputs:
+  root-dir:
+    description: Directory containing mise.toml.
+    required: false
+    default: .
+  sdk:
+    description: Dart SDK version (or channel) to install instead of the one in mise.toml.
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: Read Dart version from mise.toml
+      id: mise
+      shell: bash
+      working-directory: ${{ inputs.root-dir }}
+      env:
+        SDK: ${{ inputs.sdk }}
+      run: |
+        version=$SDK
+        if [ -z "$version" ]; then
+          if [ ! -f mise.toml ]; then
+            echo "::error::No mise.toml found in '${{ inputs.root-dir }}'"
+            exit 1
+          fi
+          version=$(sed -n 's/^[[:space:]]*dart[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' mise.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "::error::No dart entry found in mise.toml"
+            exit 1
+          fi
+        fi
+        echo "dart-version=$version" >> "$GITHUB_OUTPUT"
+
+    # Also configures the OIDC token that pub.dev accepts.
+    - name: Set up Dart
+      uses: dart-lang/setup-dart@v1
+      with:
+        sdk: ${{ steps.mise.outputs.dart-version }}
