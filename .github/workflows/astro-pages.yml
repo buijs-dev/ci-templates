@@ -24,7 +24,7 @@ on:
         default: ''
       java-root:
         description: >
-          Directory, relative to root-dir, with .sdkmanrc and a Gradle wrapper (usually one of the
+          Directory, relative to root-dir, with mise.toml (or .sdkmanrc) and a Gradle wrapper (usually one of the
           sources). When set, Java and Gradle are installed for the prebuild step.
         type: string
         required: false

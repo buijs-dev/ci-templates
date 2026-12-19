@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       root-dir:
-        description: Directory containing .sdkmanrc and the Gradle wrapper.
+        description: Directory containing mise.toml (or .sdkmanrc) and the Gradle wrapper.
         type: string
         required: false
         default: .

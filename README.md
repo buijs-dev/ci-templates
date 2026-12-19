@@ -8,7 +8,8 @@ Shared GitHub Actions.
 
 | Path                                     | Type              | Purpose                                                                                                     |
 |------------------------------------------|-------------------|-------------------------------------------------------------------------------------------------------------|
-| `.github/actions/setup-java`             | composite action  | Installs the JDK from `<root-dir>/.sdkmanrc` (temurin) and sets up Gradle                                   |
+| `.github/actions/setup-java`             | composite action  | Installs the JDK from `java` in `<root-dir>/mise.toml`, else from `.sdkmanrc`, and sets up Gradle           |
+| `.github/actions/setup-dart`             | composite action  | Installs the Dart SDK from `dart` in `<root-dir>/mise.toml`, or the version of its `sdk` input              |
 | `.github/actions/release-changelog`      | composite action  | Moves `## [Unreleased]` of the changelog to `## [X.Y.Z] - <date>`, or reads the notes of a released version |
 | `.github/actions/notify-repository`      | composite action  | Sends a `repository_dispatch` event to another repository (warns and skips without a token)                 |
 | `.github/actions/horizon-check`          | composite action  | Checks a `horizon/` directory: the manifest, the frontmatter and that every relative link resolves          |
@@ -22,7 +23,7 @@ Shared GitHub Actions.
 | `.github/workflows/dart-publish-release.yml` | reusable workflow | When the release pull request is merged: publish the Dart package to pub.dev and create the GitHub Release |
 
 Every workflow accepts a `root-dir` input (default `.`). This is the directory that contains
-`.sdkmanrc`, `gradle.properties` and the Gradle wrapper; all Gradle commands run as `./gradlew` from there.
+`mise.toml` (or `.sdkmanrc`), `gradle.properties` and the Gradle wrapper; all Gradle commands run as `./gradlew` from there.
 Callers pass it through the `ROOT_DIR` repository variable so it can be changed without editing workflows:
 
 ```yaml
@@ -123,12 +124,56 @@ jobs:
     secrets: inherit
 ```
 
+### Java version
+
+`setup-java`, and so every Gradle workflow, takes the JDK from `java` in `[tools]` of `mise.toml`, the same file
+that pins `dart` for the Dart workflows:
+
+```toml
+[tools]
+java = "temurin-25.0.4"
+```
+
+The vendor prefix of mise is the distribution of `actions/setup-java` (`temurin`, `zulu`, `corretto`, …); without one
+it is `temurin`. A build after `+` is dropped. Without a `java` in `mise.toml` it reads `java=25.0.4-tem` from
+`.sdkmanrc`, always as `temurin`.
+
+### Dart coverage
+
+Runs the tests of every package in `packages-dir` (default `packages`) that has a `test` directory, with line and
+branch coverage, and uploads the reports to Codecov. Each such package needs the dev dependency `coverage`. The Dart
+SDK is the `dart` of `mise.toml` in `root-dir` (default `.`), unless `sdk` names another; the same goes for
+`dart-publish-release.yml`. A repository's own jobs install it the same way:
+
+```yaml
+      - uses: actions/checkout@v4
+      - uses: buijs-dev/ci-templates/.github/actions/setup-dart@main
+```
+
+```yaml
+name: Coverage
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  coverage:
+    uses: buijs-dev/ci-templates/.github/workflows/dart-coverage.yml@main
+    secrets: inherit
+```
+
 ### Astro Pages
 
 Builds the site in `root-dir` with `npm ci`, the optional `prebuild` command and `npm run build`, and deploys
 `dist` to GitHub Pages. The Node version comes from `.nvmrc`. A site that is built from other repositories lists
 them in `sources` (public repositories only, cloned shallow into the given path); when one of them needs Gradle,
-`java-root` installs the JDK from its `.sdkmanrc`. Docker is available on the runner. The optional secret
+`java-root` installs the JDK from its `mise.toml` or `.sdkmanrc`. Docker is available on the runner. The optional secret
 `sources-token` reaches the prebuild as `STX_SOURCES_TOKEN`, for a sync that reads private repositories too.
 
 ```yaml
@@ -329,8 +374,6 @@ permissions:
 jobs:
   publish:
     uses: buijs-dev/ci-templates/.github/workflows/dart-publish-release.yml@main
-    with:
-      sdk: 3.14.1
     secrets: inherit
 ```
 
@@ -342,6 +385,8 @@ jobs:
 - `prepare-release.yml`: add `pull_request: types: [ closed ], branches: [ develop ]` to `on:`, and pass
   `root-dir` when `gradle.properties` is not in the repository root. Without the new trigger the release stops after
   the pull request to `develop` is merged.
+- `dart-coverage.yml` and `dart-publish-release.yml`: the default of `sdk` is no longer `stable` but the `dart` of
+  `mise.toml` (`[tools]`). Add a `mise.toml` with it and drop `sdk`, or keep passing `sdk`.
 - `dokka.yml` is gone: delete a caller of it. Dokka itself stays in the build, for the `-javadoc.jar`.
 
 ## Publishing

@@ -1,37 +1,50 @@
 name: Setup Java & Gradle
-description: Installs the JDK listed in .sdkmanrc and configures Gradle for the wrapper in the root dir.
+description: Installs the JDK that mise.toml (java in [tools]) or else .sdkmanrc in the root dir pins, and configures Gradle for the wrapper there.
 
 inputs:
   root-dir:
-    description: Directory containing .sdkmanrc and the Gradle wrapper.
+    description: Directory containing mise.toml or .sdkmanrc, and the Gradle wrapper.
     required: false
     default: .
 
 runs:
   using: composite
   steps:
-    - name: Read Java version from .sdkmanrc
-      id: sdkman
+    # mise.toml: java = "25.0.4" or with the vendor of mise, java = "temurin-25.0.4" (a build after + is dropped).
+    # Without a vendor the JDK is temurin. .sdkmanrc: java=25.0.4-tem, always temurin.
+    - name: Read Java version from mise.toml or .sdkmanrc
+      id: java
       shell: bash
       working-directory: ${{ inputs.root-dir }}
       run: |
-        if [ ! -f .sdkmanrc ]; then
-          echo "::error::No .sdkmanrc found in '${{ inputs.root-dir }}'"
-          exit 1
+        distribution=temurin
+        version=
+        if [ -f mise.toml ]; then
+          version=$(sed -n 's/^[[:space:]]*java[[:space:]]*=[[:space:]]*"\{0,1\}\([^"#[:space:]]*\)"\{0,1\}.*/\1/p' mise.toml | head -n 1)
+          source="mise.toml"
+          case "$version" in
+            [a-z]*-*) distribution=${version%%-[0-9]*}; version=${version#"$distribution"-} ;;
+          esac
+          version=${version%%+*}
         fi
-        version=$(sed -n 's/^java=//p' .sdkmanrc | tr -d '[:space:]')
-        version=${version%-*}
+        if [ -z "$version" ] && [ -f .sdkmanrc ]; then
+          version=$(sed -n 's/^java=//p' .sdkmanrc | tr -d '[:space:]')
+          version=${version%-*}
+          source=".sdkmanrc"
+        fi
         if [ -z "$version" ]; then
-          echo "::error::No java= entry found in .sdkmanrc"
+          echo "::error::No java entry found in mise.toml or .sdkmanrc in '${{ inputs.root-dir }}'"
           exit 1
         fi
+        echo "Java $version ($distribution) from $source"
         echo "java-version=$version" >> "$GITHUB_OUTPUT"
+        echo "distribution=$distribution" >> "$GITHUB_OUTPUT"
 
     - name: Set up JDK
       uses: actions/setup-java@v6
       with:
-        distribution: temurin
-        java-version: ${{ steps.sdkman.outputs.java-version }}
+        distribution: ${{ steps.java.outputs.distribution }}
+        java-version: ${{ steps.java.outputs.java-version }}
 
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@v6

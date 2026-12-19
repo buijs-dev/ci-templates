@@ -34,11 +34,16 @@ on:
         type: string
         required: false
         default: main
-      sdk:
-        description: Dart SDK version that publishes the package.
+      root-dir:
+        description: Directory containing mise.toml, relative to the repository root.
         type: string
         required: false
-        default: stable
+        default: .
+      sdk:
+        description: Dart SDK version that publishes the package. Empty (the default) takes the version of dart in mise.toml.
+        type: string
+        required: false
+        default: ''
 
 jobs:
   promote:
@@ -176,8 +181,9 @@ jobs:
       # Also configures the OIDC token that pub.dev accepts.
       - name: Set up Dart
         if: needs.release.outputs.upload == 'true'
-        uses: dart-lang/setup-dart@v1
+        uses: buijs-dev/ci-templates/.github/actions/setup-dart@main
         with:
+          root-dir: ${{ inputs.root-dir }}
           sdk: ${{ inputs.sdk }}
 
       - name: Publish to pub.dev
