@@ -45,6 +45,7 @@ runs:
       with:
         distribution: ${{ steps.java.outputs.distribution }}
         java-version: ${{ steps.java.outputs.java-version }}
+        verify-signature: true
 
     - name: Set up Gradle
       uses: gradle/actions/setup-gradle@v6

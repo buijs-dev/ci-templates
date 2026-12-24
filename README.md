@@ -134,8 +134,9 @@ that pins `dart` for the Dart workflows:
 java = "temurin-25.0.4"
 ```
 
-The vendor prefix of mise is the distribution of `actions/setup-java` (`temurin`, `zulu`, `corretto`, …); without one
-it is `temurin`. A build after `+` is dropped. Without a `java` in `mise.toml` it reads `java=25.0.4-tem` from
+The vendor prefix of mise is the distribution of `actions/setup-java`: `temurin` or `microsoft`, the only two whose
+package signature it can verify (`verify-signature: true` fails the job for any other); without one it is `temurin`.
+A build after `+` is dropped. Without a `java` in `mise.toml` it reads `java=25.0.4-tem` from
 `.sdkmanrc`, always as `temurin`.
 
 ### Dart coverage
