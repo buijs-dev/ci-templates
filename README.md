@@ -18,7 +18,7 @@ Shared GitHub Actions.
 | `.github/workflows/horizon-docs.yml`     | reusable workflow | Check a `horizon/` directory (it no longer asks a documentation site to rebuild)                           |
 | `.github/workflows/publish-snapshot.yml` | reusable workflow | Publish the `-SNAPSHOT` version to Repsy                                                                    |
 | `.github/workflows/prepare-release.yml`  | reusable workflow | From a `v*` tag on `develop`: open a pull request with the changelog to `develop`; once merged, open the release pull request to `main` |
-| `.github/workflows/publish-release.yml`  | reusable workflow | When the release pull request is merged: publish to Maven Central or Repsy (`target`) and create the GitHub Release |
+| `.github/workflows/publish-release.yml`  | reusable workflow | When the release pull request is merged: run `./gradlew check`, publish to Maven Central or Repsy (`target`) and create the GitHub Release |
 | `.github/workflows/dart-prepare-release.yml` | reusable workflow | The same as `prepare-release.yml` for one Dart package, from a `<package>-v*` tag on `develop` |
 | `.github/workflows/dart-publish-release.yml` | reusable workflow | When the release pull request is merged: publish the Dart package to pub.dev and create the GitHub Release |
 
@@ -105,10 +105,13 @@ maven("https://repo.repsy.io/mvn/buijs-dev/maven")
 
 Add the callers below to `.github/workflows/` of a repository.
 
-### Coverage
+### CI: coverage and snapshot
+
+One workflow, `ci.yml`, with a job per check and the snapshot last. Separate workflows on the same push do not wait
+for each other, so a snapshot in its own workflow is published even when a check fails.
 
 ```yaml
-name: Coverage
+name: CI
 
 on:
   push:
@@ -116,13 +119,36 @@ on:
   pull_request:
   workflow_dispatch:
 
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   coverage:
     uses: buijs-dev/ci-templates/.github/workflows/coverage.yml@main
     with:
       root-dir: ${{ vars.ROOT_DIR || '.' }}
     secrets: inherit
+
+  snapshot:
+    needs: [ coverage ]
+    if: github.ref == 'refs/heads/develop'
+    uses: buijs-dev/ci-templates/.github/workflows/publish-snapshot.yml@main
+    with:
+      root-dir: ${{ vars.ROOT_DIR || '.' }}
+    secrets: inherit
 ```
+
+- A repository's own jobs (a build on several systems, a site) go in the same file; add each one to `needs` of
+  `snapshot`. When one of them fails or is cancelled, nothing is published.
+- `concurrency`: a new push to a pull request cancels its running CI. On `develop` a run waits for the one before it, so
+  an older snapshot never replaces a newer one. Of several waiting runs GitHub keeps only the newest.
+- A check that must not hold up the snapshot, such as a build on macOS, whose runners can take long to start, goes in a
+  workflow of its own.
 
 ### Java version
 
@@ -254,24 +280,6 @@ the built-in `GITHUB_TOKEN` cannot dispatch to another repository. Without the s
           client-payload: '{"sha": "${{ github.sha }}"}'
 ```
 
-### Publish snapshot
-
-```yaml
-name: Publish Snapshot
-
-on:
-  push:
-    branches: [ develop ]
-  workflow_dispatch:
-
-jobs:
-  publish:
-    uses: buijs-dev/ci-templates/.github/workflows/publish-snapshot.yml@main
-    with:
-      root-dir: ${{ vars.ROOT_DIR || '.' }}
-    secrets: inherit
-```
-
 ### Prepare and publish release
 
 Two callers: one starts a release from a tag on `develop`, the other publishes it when the release pull request is
@@ -380,6 +388,8 @@ jobs:
 
 ### Upgrading
 
+- `publish-snapshot.yml`: call it from `ci.yml`, with `needs` on every check, and delete the separate callers of
+  `coverage.yml` and `publish-snapshot.yml` (see [CI](#ci-coverage-and-snapshot)).
 - `publish-release.yml`: pass `secrets: inherit` and drop `packages: write` from `permissions`. A public library
   keeps the default `target` (`maven-central`); build tooling sets `target: repsy`. The GitHub Packages target is
   gone.
@@ -397,7 +407,7 @@ Branch strategy:
 ```
 feature/* ──PR──▶ develop ──tag vX.Y.Z──▶ release/X.Y.Z ──PR──▶ develop ──PR──▶ main ──merge──▶ Maven Central or Repsy
                      │                  (changelog, next SNAPSHOT)                              + GitHub Release
-                     └─ every push: X.Y.Z-SNAPSHOT ─▶ Repsy
+                     └─ every push that passes CI: X.Y.Z-SNAPSHOT ─▶ Repsy
 ```
 
 `develop` is never merged back from `main`: the changelog commit reaches `main` through `develop`, so both
@@ -405,7 +415,7 @@ branches share it.
 
 ### Snapshots
 
-Every push to `develop` publishes the version from `gradle.properties` to Repsy.
+Every push to `develop` publishes the version from `gradle.properties` to Repsy, once the other jobs of `ci.yml` pass.
 That version must end with `-SNAPSHOT`, otherwise the workflow fails.
 
 ### Releases
@@ -438,6 +448,7 @@ That version must end with `-SNAPSHOT`, otherwise the workflow fails.
 7. The publish workflow then:
    - finds the latest `v*` tag on the merged `develop` commit without a GitHub Release; a merge from `develop`
      without one publishes nothing, so `develop` can also be merged into `main` without a release;
+   - runs `./gradlew check` on the merge commit; when it fails, nothing is published and the tag stays where it is;
    - publishes version `1.2.0` (the tag without `v`) with `-Pversion=1.2.0`, regardless of the version in
      `gradle.properties`: to Maven Central, signed, or with `target: repsy` to Repsy;
    - moves the tag to the merge commit on `main`, so it marks exactly the published code;
