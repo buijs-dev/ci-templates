@@ -20,7 +20,7 @@ Shared GitHub Actions.
 | `.github/workflows/prepare-release.yml`  | reusable workflow | From a `v*` tag on `develop`: open a pull request with the changelog to `develop`; once merged, open the release pull request to `main` |
 | `.github/workflows/publish-release.yml`  | reusable workflow | When the release pull request is merged: run `./gradlew check`, publish to Maven Central or Repsy (`target`) and create the GitHub Release |
 | `.github/workflows/dart-prepare-release.yml` | reusable workflow | The same as `prepare-release.yml` for one Dart package, from a `<package>-v*` tag on `develop` |
-| `.github/workflows/dart-publish-release.yml` | reusable workflow | When the release pull request is merged: publish the Dart package to pub.dev and create the GitHub Release |
+| `.github/workflows/dart-publish-release.yml` | reusable workflow | When the release pull request is merged: analyze and test the Dart package, publish it to pub.dev and create the GitHub Release |
 
 Every workflow accepts a `root-dir` input (default `.`). This is the directory that contains
 `mise.toml` (or `.sdkmanrc`), `gradle.properties` and the Gradle wrapper; all Gradle commands run as `./gradlew` from there.
@@ -491,7 +491,8 @@ A release:
    commit too.
 4. `dart-publish-release.yml` moves every unreleased package tag of the merged commits to the merge commit on `main`
    and pushes it with the token of the GitHub App: a tag pushed with `GITHUB_TOKEN` would start no workflow.
-5. That push starts the publish job in the environment `pub.dev`: it checks the version in `pubspec.yaml`, runs
+5. That push first runs `dart analyze` and `dart test` in the package; when one fails, nothing is published. Then the
+   publish job starts in the environment `pub.dev`: it checks the version in `pubspec.yaml`, runs
    `dart pub publish` (skipped when pub.dev already has the version, so a re-run is safe) and creates the GitHub
    Release with the changelog section as notes.
 

@@ -9,10 +9,11 @@ name: Publish Dart Release
 #    merged develop commits that is not on main yet and has no GitHub Release is moved to the merge commit
 #    and pushed with the token of the GitHub App (secrets RELEASE_APP_ID and RELEASE_APP_PRIVATE_KEY,
 #    secrets: inherit). A merge without such a tag publishes nothing.
-# 2. publish, on the push of such a tag on main: the package in <packages-dir>/<package> is published to
-#    pub.dev, unless that version is already there, and the GitHub Release is created with the section of
-#    the package changelog as release notes. The job runs in the environment pub.dev, which the package's
-#    automated publishing settings on pub.dev require.
+# 2. publish, on the push of such a tag on main: the package in <packages-dir>/<package> is analyzed and
+#    tested, and only when that passes published to pub.dev, unless that version is already there, and the
+#    GitHub Release is created with the section of the package changelog as release notes. The job that
+#    publishes runs in the environment pub.dev, which the package's automated publishing settings on
+#    pub.dev require.
 #
 # A tag that is not on main is the one dart-prepare-release.yml starts a release from; this workflow
 # skips it. Callers trigger on both events; each job runs only for its own event.
@@ -40,7 +41,7 @@ on:
         required: false
         default: .
       sdk:
-        description: Dart SDK version that publishes the package. Empty (the default) takes the version of dart in mise.toml.
+        description: Dart SDK version that checks and publishes the package. Empty (the default) takes the version of dart in mise.toml.
         type: string
         required: false
         default: ''
@@ -156,8 +157,36 @@ jobs:
             echo "directory=$directory"
           } >> "$GITHUB_OUTPUT"
 
-  publish:
+  # The release pull request is opened with GITHUB_TOKEN, so its own checks may never have run.
+  check:
     needs: release
+    if: needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up Dart
+        uses: buijs-dev/ci-templates/.github/actions/setup-dart@main
+        with:
+          root-dir: ${{ inputs.root-dir }}
+          sdk: ${{ inputs.sdk }}
+
+      - name: Analyze and test
+        working-directory: ${{ needs.release.outputs.directory }}
+        run: |
+          dart pub get
+          dart analyze
+          if [ -d test ]; then
+            dart test
+          else
+            echo "::warning::No test directory in $PWD; the package is released without tests"
+          fi
+
+  publish:
+    needs: [ release, check ]
     if: needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     environment: pub.dev
