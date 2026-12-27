@@ -43,7 +43,7 @@ with:
 | `DOCS_SOURCES_TOKEN` | secret (optional) | `astro-pages.yml` as `sources-token`: read access to private repositories |
 | `MAVEN_CENTRAL_USERNAME`, `MAVEN_CENTRAL_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: a Central Portal user token |
 | `SIGNING_KEY`, `SIGNING_PASSWORD` | secret | `publish-release.yml` with `target: maven-central`: the ASCII-armored GPG key and its passphrase |
-| `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` | secret | `dart-publish-release.yml`: a GitHub App with **Contents: Read and write**, installed on the repository |
+| `RELEASE_APP_ID`, `RELEASE_APP_PRIVATE_KEY` | secret | A GitHub App with **Contents: Read and write** and **Pull requests: Read and write**, installed on the repository. Required by `dart-publish-release.yml`; optional for `prepare-release.yml` and `dart-prepare-release.yml`, see below |
 | `pub.dev` | environment | `dart-publish-release.yml`: the environment that automated publishing on pub.dev requires |
 
 For `astro-pages.yml`, enable GitHub Pages with source **GitHub Actions** (Settings → Pages).
@@ -57,10 +57,11 @@ secrets of its target above (pass them with `secrets: inherit`). They need:
   pushes to `develop` or `main`. Every change reaches them through a pull request that you merge. The workflows push
   only tags and `release/*` branches, so leave `release/*` unprotected.
 
-Pull requests opened with `GITHUB_TOKEN` (the one to `develop` and the one to `main`) start no other workflows, so
-their required status checks don't run by themselves, and there is no run to re-run. To start the checks, close and
-reopen the pull request yourself: the `reopened` event comes from you, so the checks run. After that, a failed check
-can be re-run from the Checks tab.
+The prepare workflows open two pull requests: one to `develop` and one to `main`. With the secrets `RELEASE_APP_ID` and
+`RELEASE_APP_PRIVATE_KEY` (and `secrets: inherit` in the caller) the GitHub App opens them, and their checks start by
+themselves. Without the secrets `GITHUB_TOKEN` opens them, and GitHub holds their checks back: approve the workflow run
+on the pull request, or close and reopen it yourself. Branches and tags are always pushed with `GITHUB_TOKEN`, as a tag
+pushed by the App would start the prepare workflow again.
 
 The Gradle build must define a maven repository named `Repsy`, for snapshots and for releases with
 `target: repsy`:
@@ -304,6 +305,7 @@ jobs:
     uses: buijs-dev/ci-templates/.github/workflows/prepare-release.yml@main
     with:
       root-dir: ${{ vars.ROOT_DIR || '.' }}
+    secrets: inherit
 ```
 
 The tag starts the job that opens the pull request from `release/<version>` to `develop`. A merged pull request into
@@ -364,6 +366,7 @@ permissions:
 jobs:
   prepare:
     uses: buijs-dev/ci-templates/.github/workflows/dart-prepare-release.yml@main
+    secrets: inherit
 ```
 
 ```yaml
@@ -504,7 +507,7 @@ Setting up a package:
   release up to the merge into `main`, run `dart pub publish` on the tag, and then enable it on pub.dev (the package's
   **Admin** tab → **Automated publishing**: the repository, the tag pattern `<package>-v{{version}}` and the required
   environment `pub.dev`). Re-run the publish job: it skips the upload and creates the GitHub Release.
-- Create the GitHub App once (no webhook, **Contents: Read and write**), install it on the repository and add its
+- Create the GitHub App once (no webhook, **Contents: Read and write** and **Pull requests: Read and write**), install it on the repository and add its
   ID and private key as `RELEASE_APP_ID` and `RELEASE_APP_PRIVATE_KEY`. When a ruleset protects tags, add the App
   as a bypass.
 
