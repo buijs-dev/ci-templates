@@ -13,7 +13,9 @@ name: Prepare Dart Release
 #    publishes the release (dart-publish-release.yml).
 #
 # A tag on main is the one dart-publish-release.yml moved there to publish; this workflow skips it.
-# Callers trigger on both events; each job runs only for its own event.
+# Callers trigger on both events; each job runs only for its own event. With the secrets RELEASE_APP_ID and
+# RELEASE_APP_PRIVATE_KEY (secrets: inherit) the pull requests are opened by that GitHub App, so their checks start by
+# themselves.
 on:
   workflow_call:
     inputs:
@@ -32,6 +34,13 @@ on:
         type: string
         required: false
         default: main
+    secrets:
+      RELEASE_APP_ID:
+        description: The GitHub App that opens the pull requests, so that their checks start. Without it GITHUB_TOKEN does.
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        description: The private key of that GitHub App.
+        required: false
 
 jobs:
   release-branch:
@@ -42,6 +51,7 @@ jobs:
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
       PACKAGES_DIR: ${{ inputs.packages-dir }}
       DEVELOP_BRANCH: ${{ inputs.develop-branch }}
       MAIN_BRANCH: ${{ inputs.main-branch }}
@@ -133,9 +143,22 @@ jobs:
           git tag -f "$GITHUB_REF_NAME"
           git push -f origin "refs/tags/$GITHUB_REF_NAME"
 
+      # A pull request opened with GITHUB_TOKEN starts no checks; one opened by the GitHub App does. Only the pull
+      # request uses its token: a tag pushed with it would start this workflow again.
+      - name: Create GitHub App token
+        id: app
+        if: steps.tag.outputs.prepare == 'true' && env.RELEASE_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open pull request to ${{ inputs.develop-branch }}
         if: steps.tag.outputs.prepare == 'true'
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           BRANCH: ${{ steps.tag.outputs.branch }}
           VERSION: ${{ steps.tag.outputs.version }}
           DIRECTORY: ${{ steps.tag.outputs.directory }}
@@ -172,6 +195,7 @@ jobs:
       pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
+      RELEASE_APP_ID: ${{ secrets.RELEASE_APP_ID }}
       PACKAGES_DIR: ${{ inputs.packages-dir }}
       DEVELOP_BRANCH: ${{ inputs.develop-branch }}
       MAIN_BRANCH: ${{ inputs.main-branch }}
@@ -221,8 +245,21 @@ jobs:
           version: ${{ steps.release.outputs.version }}
           changelog: ${{ steps.release.outputs.directory }}/CHANGELOG.md
 
+      # A pull request opened with GITHUB_TOKEN starts no checks; one opened by the GitHub App does. Only the pull
+      # request uses its token: a tag pushed with it would start this workflow again.
+      - name: Create GitHub App token
+        id: app
+        if: env.RELEASE_APP_ID != ''
+        uses: actions/create-github-app-token@v3
+        with:
+          app-id: ${{ secrets.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: read
+          permission-pull-requests: write
+
       - name: Open release pull request
         env:
+          GH_TOKEN: ${{ steps.app.outputs.token || github.token }}
           TAG: ${{ steps.release.outputs.tag }}
           NOTES_FILE: ${{ steps.changelog.outputs.notes-file }}
         run: |
